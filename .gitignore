@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+database/aquasight.db
+static/uploaded_photos/*
+!static/uploaded_photos/.gitkeep
+dataset/flood/*
+dataset/non_flood/*
+!dataset/*/.gitkeep
+dataset_synthetic/
+ai_model/model/*.h5
+ai_model/model/*.keras
+ai_model/model/*.joblib
+.venv/

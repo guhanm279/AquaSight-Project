@@ -1,0 +1,122 @@
+# 🌊 AquaSight — AI-Based Urban Flood Hazard Mapping & Real-Time Alerts
+
+**Report → Verify → Map → Alert** for one ward / campus / community.
+Residents upload a flood photo + location; AI verifies it; verified reports appear on a live map, merge into hotspots,
+get a hazard score, and trigger website alerts (and optionally Telegram).
+
+## Quick start (5 minutes)
+
+**Windows (Command Prompt)**
+```
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+streamlit run app/main.py
+```
+**macOS / Linux**
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+streamlit run app/main.py
+```
+Edit `.env`, change `ADMIN_PASSWORD`, and set `CARTO_API_KEY` to the key emailed by CARTO. The key is added automatically to both CARTO basemap layers; do not paste it into Python source or commit `.env`. Then open **Admin Panel → C. Operations → Load Demo Scenario** to fill the map with a
+high-risk hotspot, a moderate hotspot and a few other reports, so you can see everything working before any real data exists.
+
+## The interface — "Deep Ocean Intelligence"
+
+The UI implements the Stitch design export (`docs/design/aquasight_design_system.md`): dark marine surfaces
+(`#071827 → #0B2538 → #102F43`), teal/cyan accents, Manrope / Inter / JetBrains Mono type, 1 px structural borders, a fixed
+256 px sidebar with a top status bar, and risk colours (red / amber / green) used **only** for severity, hazard scores and alerts.
+Tokens live in `app/theme.css`, components in `app/ui.py`, icons in `app/icons.py`. Pages are bookmarkable (`?page=map`, `alerts`, …).
+
+Design decisions worth knowing:
+* Controls that would do nothing are not drawn (e.g. the mock-up's search box and sample-photo button).
+* The mock-up's Mumbai sample data is replaced with live data; empty states show `—` or "Awaiting…" instead of invented numbers,
+  and a **DEMO DATA** tag appears whenever demonstration reports are present.
+* Alert thresholds follow *your design document* (High ≥ 7, Moderate 4–6.9), not the mock-up's 7.5 / 4.5.
+
+## Making the AI work
+
+The app picks the best available model automatically: **keras → lite → none**.
+With *none*, reports are not faked — they are held as "Needs Review" for an admin.
+
+| | Lightweight model | MobileNetV2 model |
+|---|---|---|
+| Train | `python ai_model/train_lite.py` | `python ai_model/train_model.py` |
+| Needs | nothing extra, any laptop CPU, ~1 min | `pip install -r requirements-tf.txt`, GPU/Colab recommended |
+| How | OpenCV colour/texture/edge features + calibrated scikit-learn classifier | transfer learning + fine-tuning |
+| Expect | decent baseline, weaker on hard negatives | best accuracy once you have 300+ images/class |
+
+1. Collect photos into `dataset/flood` and `dataset/non_flood` (see `dataset/README.md`; **include puddles and wet roads as non-flood**).
+2. `python ai_model/prepare_dataset.py --quarantine-duplicates` — finds corrupt files, duplicates and mislabelled images.
+3. Train. You get a 70/15/15 split, calibrated probabilities, and a held-out **test report** (accuracy, precision, recall, F1, false-alert rate)
+   which is also shown in the Admin page. Targets from your design doc: ≥ 80% on the first four.
+4. Test a single photo: `python ai_model/predict_image.py photo.jpg`.
+
+`python tools/make_synthetic_dataset.py` generates cartoon images **only to smoke-test the code**; never train your real model on them.
+
+## What happens when someone submits a report
+
+1. Photo is validated, re-encoded (GPS/EXIF removed from the stored copy) and fingerprinted.
+2. Safety flags: far outside the pilot area · photo older than 24 h (EXIF) · same photo as an earlier report.
+3. AI → `Flood ≥ 70%` Verified · `50–69%` Needs Review · confident `Non-Flood` Rejected · any flag blocks auto-verify.
+4. Rainfall: live from Open-Meteo, or the user's manual choice when offline.
+5. Verified reports ≤ 100 m and ≤ 60 min apart chain into a **hotspot**.
+6. **Hazard score** = 0.4 × severity + 0.3 × report count + 0.3 × rainfall (each 2/5/8) → 0–3.9 Low 🟢 · 4–6.9 Moderate 🟡 · 7–10 High 🔴.
+7. **High alert** if score ≥ 7 *or* 3+ High-severity reports within an hour. Alerts expire 6 h after the newest report.
+8. High alerts are sent to Telegram once per hotspot (if configured).
+
+## Pages
+
+* **Overview** – live risk banner, 5 KPIs, ranked hotspots, hourly chart, latest verified reports, system status & thresholds
+* **Report Flood** – 3 step cards: photo (EXIF GPS auto-fill) · map/GPS location · severity cards, rainfall level or manual mm/hr, instant result card
+* **Live Flood Map** – dark GIS base map, numbered hotspot clusters, photo popups, hotspot circles, heatmap, time filter, needs-review layer; “Locate on map” from any alert
+* **Alerts & Warnings** – 2-column alert cards with score bar, trigger reason, recommended action, evidence photos
+* **Admin Panel** (password) – A. review queue (approve / reject / merge duplicate / set rainfall / delete) · B. filterable table + CSV · C. model metrics, Telegram test, demo & hotspot controls
+
+## Configuration (`.env`)
+
+See `.env.example`. Set `CARTO_API_KEY` for the Dark Ocean GIS and Light map layers; the key is sent as `?key=...` on every CARTO tile URL. The Street map layer uses OpenStreetMap and does not need a CARTO key. Keep the CARTO and OpenStreetMap attribution visible. Thresholds live in `config.py`. Telegram: create a bot with @BotFather, add it to a group, put the token and chat id in `.env`.
+Never commit `.env` (it is in `.gitignore`).
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+54 tests cover hazard maths, hotspot grouping, both alert rules, status decisions, rainfall parsing, EXIF/privacy, duplicate photos,
+Telegram de-duplication (and token-leak protection), v1→v2 database migration, an end-to-end submit flow, lite-model train→predict
+label orientation, and a stubbed smoke test that renders every page, checks every generated HTML fragment is balanced, and
+confirms user-typed text is escaped. These tests use a fake Streamlit, so they cannot judge appearance — open the app for that.
+
+## What changed from v1 (bugs fixed)
+
+| # | v1 problem | Fix |
+|---|---|---|
+| 1 | Training multiplied 0–255 pixels by 255 again; prediction did not | Scaling happens once, inside the model |
+| 2 | Flood trained as class 0 but output read as P(Flood): predictions inverted | Flood = 1 explicitly; legacy label files are handled |
+| 3 | Rainfall read the last 3 *forecast* hours of the day | Picks the current hour from Open-Meteo's timestamps |
+| 4 | "3+ High reports in an hour" rule missing | Implemented (also fires with no rainfall data) |
+| 5 | No Moderate (yellow) warnings | Added, with its own banners and cards |
+| 6 | Telegram never called, `alert_sent` never set | Wired in, once per hotspot, token never logged |
+| 7 | Hotspot IDs renumbered on every refresh | Stable ID = smallest report id in the group |
+| 8 | No offline rainfall option | Manual rainfall on report form and in Admin |
+| + | Train/test split via batch take/skip could leak | File-level stratified 70/15/15 split |
+| + | Map popups showed a file path | Photo thumbnails in popups, gray pins for Needs Review |
+| + | "Mark duplicate" only changed a label | Merges into the target's hotspot without inflating its score |
+| + | Alerts never expired | Expire 6 h after the newest report |
+| + | Model reloaded on every prediction | Cached |
+| + | Every query re-ran schema setup and committed (risk of “database is locked”) | Schema set up once, WAL mode |
+| + | Inline fonts had no fallback (serif text when offline) | Every font stack has a generic fallback |
+| + | Admin view rendered citizen text as Markdown (could embed remote images) | All citizen text is HTML-escaped |
+| + | Admin tab labels with live counts reset the selected tab after each action | Static tab labels |
+
+## Known limitations (be upfront about these in your report)
+
+* Citizen reports can be wrong or malicious; the admin queue, photo checks and confidence rules reduce — not remove — that risk.
+* The AI is only as good as your dataset; report test metrics from *your* held-out photos, not from the demo.
+* SQLite and a shared admin password are fine for a prototype, not for production.
+* AquaSight is not an official warning system.
+"# AquaSight-" 

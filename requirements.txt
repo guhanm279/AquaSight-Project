@@ -1,0 +1,13 @@
+streamlit>=1.40
+streamlit-folium>=0.22
+folium>=0.17
+streamlit-js-eval>=0.1.7
+pandas
+numpy
+opencv-python
+pillow
+scikit-learn
+joblib
+requests
+python-dotenv
+tzdata

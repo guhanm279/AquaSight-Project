@@ -1,0 +1,2 @@
+# Only needed for the MobileNetV2 model (ai_model/train_model.py). The lightweight model does not need it.
+tensorflow>=2.16

@@ -1,0 +1,231 @@
+import hmac
+import time
+
+import pandas as pd
+import streamlit as st
+
+import config
+from ai_model.classifier import get_model_status
+from app import ui
+from app.icons import icon
+from database import create_database as db
+from utils import demo_utils, image_utils
+from utils.alert_utils import dispatch_notifications, get_active_alerts, send_telegram_alert, telegram_configured
+from utils.format_utils import rpt_id
+from utils.hotspot_utils import refresh_hotspots_and_scores
+from utils.location_utils import fmt_coords, haversine_distance_m
+from utils.time_utils import fmt_clock, time_ago
+from utils.weather_utils import rain_text
+
+MAX_FAILS, LOCK_SECONDS, PAGE = 5, 60, 8
+
+
+# ------------------------------------------------------------------ auth
+def _login():
+    ss = st.session_state
+    if ss.get("admin_ok"):
+        return True
+    ui.md(f'<div class="aq-login"><div class="aq-brand" style="justify-content:center;border:0;margin:0 0 4px;height:auto"><div class="mark">{icon("lock", 20)}</div></div>'
+          '<h2>Operator sign-in</h2><p>Administrators review citizen reports and manage alerts.</p></div>')
+    if config.admin_password_is_default():
+        st.warning("The admin password is still the default. Copy `.env.example` to `.env` and change `ADMIN_PASSWORD`.")
+    locked = ss.get("admin_lock_until", 0) - time.time()
+    if locked > 0:
+        st.error(f"Too many failed attempts. Try again in {int(locked)} s.")
+        return False
+    _, mid, _ = st.columns([1, 1.4, 1])
+    with mid, st.form("admin_login"):
+        user = st.text_input("Username")
+        pwd = st.text_input("Password", type="password")
+        if st.form_submit_button("Sign in", type="primary", **ui.stretch("button")):
+            u, p = config.admin_credentials()
+            if hmac.compare_digest(user.encode(), u.encode()) & hmac.compare_digest(pwd.encode(), p.encode()):
+                ss["admin_ok"], ss["admin_fails"], ss["admin_user"] = True, 0, u
+                st.rerun()
+            ss["admin_fails"] = ss.get("admin_fails", 0) + 1
+            if ss["admin_fails"] >= MAX_FAILS:
+                ss["admin_lock_until"], ss["admin_fails"] = time.time() + LOCK_SECONDS, 0
+            st.error("Incorrect username or password.")
+    return False
+
+
+def _after_change(msg):
+    hotspots = refresh_hotspots_and_scores()
+    note = dispatch_notifications(get_active_alerts(hotspots))
+    st.session_state["admin_flash"] = msg + ("  " + " ".join(note) if note else "")
+    st.rerun()
+
+
+# ------------------------------------------------------------------ review queue
+def _tile(k, v):
+    return f'<div class="aq-metric"><div class="k">{ui.esc(k)}</div><div class="v" style="font-size:14px">{v}</div></div>'
+
+
+def _report_card(r, verified):
+    rid = r["report_id"]
+    with st.container(key=f"aq_card_rep{rid}"):
+        where = r.get("landmark") or fmt_coords(r["latitude"], r["longitude"])
+        ui.md(f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px"><div>'
+              f'<span class="aq-id">{ui.esc(rpt_id(r))}</span><div style="font:600 18px/24px var(--f-head);margin-top:2px">{ui.esc(where)}</div>'
+              f'<div class="aq-time">{ui.esc(time_ago(r["timestamp"]))} · {ui.esc(fmt_coords(r["latitude"], r["longitude"]))}</div></div>'
+              f'{ui.status_badge(r["report_status"])}</div>')
+        p = image_utils.resolve(r["photo_path"])
+        if p.is_file():
+            st.image(str(p), **ui.stretch("image"))
+        else:
+            ui.md(ui.empty_html("image", "Photo file missing", "The image was removed from disk."))
+        conf = f'{r["ai_confidence"]:.0%}' if r.get("ai_confidence") is not None else "—"
+        pred = f'{ui.esc(r.get("ai_prediction") or "—")} ({conf})'
+        ui.md('<div class="aq-metrics" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0">' +
+              _tile("AI prediction", pred) + _tile("Severity", ui.sev_badge(r["severity"])) +
+              _tile("Rainfall", ui.esc(rain_text(r.get("rainfall_mm")))) + '</div>')
+        if r.get("description"):
+            ui.md(f'<div class="aq-tile" style="margin-bottom:8px"><div class="k">Citizen description</div><p>{ui.esc(r["description"])}</p></div>')
+        if r.get("review_note"):
+            ui.md(f'<div class="aq-time" style="margin-bottom:10px">Why: {ui.esc(r["review_note"])}</div>')
+        b = st.columns(2)
+        if b[0].button("Approve Report", key=f"ap{rid}", type="primary", disabled=r["report_status"] == "Verified", **ui.stretch("button")):
+            db.update_report_status(rid, "Verified", note="Approved by admin.")
+            _after_change(f"{rpt_id(r)} approved and added to the map.")
+        if b[1].button("Reject Report", key=f"danger_rj{rid}", disabled=r["report_status"] == "Rejected", **ui.stretch("button")):
+            db.update_report_status(rid, "Rejected", note="Rejected by admin.")
+            _after_change(f"{rpt_id(r)} rejected and removed from the public map.")
+        with st.expander("More actions"):
+            near = sorted((v for v in verified if v["report_id"] != rid),
+                          key=lambda v: haversine_distance_m(r["latitude"], r["longitude"], v["latitude"], v["longitude"]))[:10]
+            if near:
+                by_id = {v["report_id"]: v for v in near}
+                tgt = st.selectbox("Duplicate of", list(by_id), key=f"dt{rid}", format_func=lambda i: (
+                    f"{rpt_id(by_id[i])} · {int(haversine_distance_m(r['latitude'], r['longitude'], by_id[i]['latitude'], by_id[i]['longitude']))} m · "
+                    f"{by_id[i]['severity']} · {time_ago(by_id[i]['timestamp'])}"))
+                if st.button("Mark Duplicate", key=f"du{rid}", **ui.stretch("button")):
+                    db.update_report_status(rid, "Duplicate", note=f"Duplicate of {rpt_id(by_id[tgt])} (admin).", duplicate_of=tgt)
+                    _after_change(f"{rpt_id(r)} merged into the hotspot of {rpt_id(by_id[tgt])}.")
+            else:
+                st.caption("No verified reports nearby to merge into.")
+            rain = st.selectbox("Set rainfall", list(config.RAIN_PRESETS), key=f"rn{rid}")
+            if st.button("Apply Rainfall", key=f"ra{rid}", **ui.stretch("button")):
+                db.set_rainfall(rid, config.RAIN_PRESETS[rain], "manual")
+                _after_change(f"Rainfall for {rpt_id(r)} set to {rain.lower()}.")
+            sure = st.checkbox("I'm sure — delete permanently", key=f"sr{rid}")
+            if st.button("Delete Report", key=f"danger_de{rid}", disabled=not sure, **ui.stretch("button")):
+                image_utils.remove_photo(db.delete_report(rid))
+                _after_change(f"{rpt_id(r)} deleted.")
+
+
+def _queue(counts):
+    options = ["Needs Review", "Verified", "Rejected", "Duplicate", "All"]
+    total = sum(counts.values())
+    choice = st.radio("Show", options, horizontal=True, key="admin_filter",
+                      format_func=lambda s: f"{s} ({total if s == 'All' else counts.get(s, 0)})")
+    reports = db.fetch_reports() if choice == "All" else db.fetch_reports(status=choice)
+    if not reports:
+        ui.empty_state("check-circle", "Nothing here", "The queue for this filter is empty.")
+        return
+    verified = db.fetch_reports(status="Verified")
+    limit = st.session_state.get("admin_limit", PAGE)
+    shown = reports[:limit]
+    for i in range(0, len(shown), 2):
+        cols = st.columns(2, gap="medium")
+        for col, r in zip(cols, shown[i:i + 2]):
+            with col:
+                _report_card(r, verified)
+    if len(reports) > limit and st.button(f"Show more ({len(reports) - limit} left)"):
+        st.session_state["admin_limit"] = limit + PAGE
+        st.rerun()
+
+
+# ------------------------------------------------------------------ all reports
+def _all_table():
+    rows = db.fetch_reports()
+    if not rows:
+        ui.empty_state("file-text", "No reports yet", "Submitted reports are listed here.")
+        return
+    f1, f2 = st.columns([2, 1])
+    q = f1.text_input("Filter by ID or location", placeholder="Filter by ID or location…", label_visibility="collapsed").strip().lower()
+    status = f2.selectbox("Status", ["All statuses", "Verified", "Needs Review", "Rejected", "Duplicate"], label_visibility="collapsed")
+    data = []
+    for r in rows:
+        data.append({"Report ID": rpt_id(r), "Location": r.get("landmark") or fmt_coords(r["latitude"], r["longitude"]),
+                     "Severity": r["severity"].upper(), "AI prediction": (f'{r["ai_prediction"]} ({r["ai_confidence"]:.0%})'
+                                                                       if r.get("ai_prediction") and r.get("ai_confidence") is not None else "—"),
+                     "Status": r["report_status"], "Rainfall (mm/hr)": r.get("rainfall_mm"),
+                     "Hazard score": r.get("hazard_score"), "Timestamp": f'{fmt_clock(r["timestamp"])} · {time_ago(r["timestamp"])}',
+                     "Latitude": r["latitude"], "Longitude": r["longitude"]})
+    df = pd.DataFrame(data)
+    if q:
+        mask = df["Report ID"].str.lower().str.contains(q, regex=False) | df["Location"].str.lower().str.contains(q, regex=False)
+        df = df[mask]
+    if status != "All statuses":
+        df = df[df["Status"] == status]
+    st.dataframe(df, hide_index=True, height=440, **ui.stretch("dataframe"))
+    st.download_button("Download CSV", df.to_csv(index=False).encode(), "aquasight_reports.csv", "text/csv")
+
+
+# ------------------------------------------------------------------ operations
+def _ops():
+    m = get_model_status()
+    met = m["metrics"]
+    fmt = lambda k: f"{met[k]:.1%}" if met.get(k) is not None else "— (Awaiting)"  # noqa: E731
+    tiles = "".join(_tile(label, ui.esc(fmt(k))) for label, k in [("Model accuracy", "accuracy"), ("Precision", "precision"), ("Recall", "recall"),
+                                                                  ("F1 score", "f1"), ("False-alert rate", "false_alert_rate")])
+    tiles += _tile("Test image count", ui.esc(str(met["test_images"])) if met.get("test_images") else "— (N/A)")
+    badge = ui.badge("MODEL: OPERATIONAL", "low") if m["ready"] else ui.badge("NO MODEL TRAINED", "mod")
+    desc = ("Measured on held-out test images the model never saw. Design target: ≥ 80% on accuracy, precision, recall and F1."
+            if m["ready"] else "Train a model to populate these metrics: python ai_model/train_lite.py (CPU, about a minute) or python ai_model/train_model.py (MobileNetV2).")
+    st.markdown(ui.card("AI model evaluation metrics", f'<div class="aq-metrics">{tiles}</div>', desc,
+                        f'<div style="display:flex;gap:8px;align-items:center">{badge}</div>'), unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2, gap="medium")
+    with c1, st.container(key="aq_card_tg"):
+        status = '<span style="color:#22D3EE">Connected</span>' if telegram_configured() else '<span style="color:#94A3B8">Not configured</span>'
+        ui.md(f'<h2 style="font:600 18px/24px var(--f-head)">Telegram integration</h2><p class="aq-sub" style="font-size:13px">Status: {status}</p>')
+        if telegram_configured():
+            if st.button("Test Telegram Notification", **ui.stretch("button")):
+                ok, msg = send_telegram_alert({"label": "TEST"}, text="AquaSight test message — Telegram is connected.")
+                (st.success if ok else st.error)(msg)
+        else:
+            st.caption("Optional. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to `.env`, then restart the app.")
+        log = db.recent_alert_log(6)
+        if log:
+            st.dataframe([{"When": fmt_clock(x["sent_at"]), "Hotspot": f'H-{x["hotspot_key"]:03d}', "Channel": x["channel"],
+                           "OK": bool(x["ok"])} for x in log], hide_index=True, **ui.stretch("dataframe"))
+    with c2, st.container(key="aq_card_scn"):
+        ui.md('<h2 style="font:600 18px/24px var(--f-head)">Scenario & cluster controls</h2><p class="aq-sub" style="font-size:13px">'
+              'Manage demonstration datasets and spatial hotspot clustering.</p>')
+        if st.button("Load Demo Scenario", type="primary", **ui.stretch("button"), help="9 sample reports: one high-risk and one moderate hotspot"):
+            _after_change(f"Loaded {demo_utils.load_demo_scenario()} demonstration reports.")
+        if st.button("Remove Demo Data", key="danger_demo_rm", **ui.stretch("button")):
+            demo_utils.clear_demo_data()
+            _after_change("Demonstration data removed.")
+        if st.button("Recompute Hotspots", **ui.stretch("button")):
+            _after_change("Hotspots and hazard scores recomputed.")
+        st.caption(f"Grouping rule: verified reports within {config.HOTSPOT_RADIUS_M} m and {config.HOTSPOT_WINDOW_MIN} min. "
+                   f"Alerts expire {config.ACTIVE_WINDOW_HOURS:g} h after the newest report.")
+
+
+# ------------------------------------------------------------------ page
+def render():
+    if not _login():
+        return
+    h1, h2 = st.columns([3, 1.6])
+    with h1:
+        ui.page_header("Admin Panel", "Verify queued citizen reports, audit all submissions and manage AI & Telegram operations.")
+    with h2:
+        st.markdown(f'<div style="text-align:right;margin-bottom:6px">{ui.tag("Authenticated session", "teal", "lock")}</div>', unsafe_allow_html=True)
+        if st.button("Lock / Switch Operator", **ui.stretch("button")):
+            st.session_state["admin_ok"] = False
+            st.session_state.pop("admin_user", None)
+            st.rerun()
+    flash = st.session_state.pop("admin_flash", None)
+    if flash:
+        st.success(flash)
+    counts = db.count_by_status()
+    # static labels: a label that changes (e.g. a live count) makes Streamlit reset the selected tab after every action
+    t1, t2, t3 = st.tabs(["A. Review queue", "B. All reports", "C. Operations"])
+    with t1:
+        _queue(counts)
+    with t2:
+        _all_table()
+    with t3:
+        _ops()
