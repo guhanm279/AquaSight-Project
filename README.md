@@ -45,6 +45,17 @@ citizen reporting and public pages remain available. Never commit `.env`. Attach
 Docker volumes when deploying to a hosting provider because SQLite data and uploaded evidence otherwise may not
 survive container replacement. The app is a prototype, not an official emergency-warning service.
 
+For a native Render Python web service instead of Docker, keep the service's build command as
+`pip install -r requirements.txt` and use this start command:
+
+```bash
+streamlit run app/main.py --server.address=0.0.0.0 --server.port $PORT
+```
+
+The root `.python-version` pins Render to Python 3.11, and `requirements.txt` installs TensorFlow CPU on Linux;
+after pushing changes, trigger a **Clear build cache & deploy** if Render still reports “No model” so it reinstalls
+the updated dependencies. Check the deploy logs for a successful TensorFlow install before testing a photo.
+
 ## The interface — "Deep Ocean Intelligence"
 
 The UI implements the Stitch design export (`docs/design/aquasight_design_system.md`): dark marine surfaces

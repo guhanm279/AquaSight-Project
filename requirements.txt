@@ -13,3 +13,4 @@ python-dotenv
 tzdata
 reportlab
 reportlab>=4.2
+tensorflow-cpu>=2.16,<2.20; platform_system == "Linux"
