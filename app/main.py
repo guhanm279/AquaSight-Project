@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import streamlit as st  # noqa: E402
 
 st.set_page_config(page_title="AquaSight · Flood Intelligence", page_icon="💧", layout="wide",
-                   initial_sidebar_state="expanded")
+                   initial_sidebar_state="auto")
 
 import config  # noqa: E402
 from ai_model.classifier import get_model_status  # noqa: E402

@@ -21,8 +21,29 @@ pip install -r requirements.txt
 cp .env.example .env
 streamlit run app/main.py
 ```
-Edit `.env`, change `ADMIN_PASSWORD`, and set `CARTO_API_KEY` to the key emailed by CARTO. The key is added automatically to both CARTO basemap layers; do not paste it into Python source or commit `.env`. Then open **Admin Panel → C. Operations → Load Demo Scenario** to fill the map with a
+Set a unique `ADMIN_USERNAME` and strong `ADMIN_PASSWORD` in `.env`; admin access stays disabled until both are set. Optionally set `CARTO_API_KEY` for CARTO basemaps. Do not paste credentials or API keys into Python source or commit `.env`. Then open **Admin Panel → C. Operations → Load Demo Scenario** to fill the map with a
 high-risk hotspot, a moderate hotspot and a few other reports, so you can see everything working before any real data exists.
+
+## Deploy with the image model enabled
+
+The Docker image pins a supported Python runtime, installs TensorFlow CPU inference dependencies, and includes the
+MobileNetV2 model. The build intentionally fails if `ai_model/model/aquasight_flood_model.keras` is missing.
+Build and run from the project root:
+
+```bash
+docker build -t aquasight .
+docker run --env-file .env -p 8501:8501 \
+  -v aquasight-db:/app/database \
+  -v aquasight-uploads:/app/static/uploaded_photos \
+  -v aquasight-complaints:/app/static/generated_complaints \
+  aquasight
+```
+
+Set a unique `ADMIN_USERNAME` and a strong `ADMIN_PASSWORD` in the deployment environment (or `.env` for local
+Docker use). Admin access stays disabled when either value is missing or the password is still the example default;
+citizen reporting and public pages remain available. Never commit `.env`. Attach persistent storage for the three
+Docker volumes when deploying to a hosting provider because SQLite data and uploaded evidence otherwise may not
+survive container replacement. The app is a prototype, not an official emergency-warning service.
 
 ## The interface — "Deep Ocean Intelligence"
 
@@ -75,6 +96,9 @@ With *none*, reports are not faked — they are held as "Needs Review" for an ad
 * **Live Flood Map** – dark GIS base map, numbered hotspot clusters, photo popups, hotspot circles, heatmap, time filter, needs-review layer; “Locate on map” from any alert
 * **Alerts & Warnings** – 2-column alert cards with score bar, trigger reason, recommended action, evidence photos
 * **Admin Panel** (password) – A. review queue (approve / reject / merge duplicate / set rainfall / delete) · B. filterable table + CSV · C. model metrics, Telegram test, demo & hotspot controls
+
+Public visitors can browse and submit reports without an account. The admin panel shows only sign-in until the configured
+administrator credentials are verified; administrative review, email and operations controls are not rendered to public sessions.
 
 ## Configuration (`.env`)
 

@@ -16,6 +16,13 @@ from utils.hotspot_utils import refresh_hotspots_and_scores
 from utils.location_utils import fmt_coords, haversine_distance_m
 from utils.time_utils import fmt_clock, time_ago
 from utils.weather_utils import rain_text
+from utils import demo_utils, image_utils
+from utils import pdf_service
+from utils.email_service import (
+    send_authority_email,
+    EmailError
+)
+from utils.time_utils import now_utc, to_iso
 
 MAX_FAILS, LOCK_SECONDS, PAGE = 5, 60, 8
 
@@ -27,8 +34,9 @@ def _login():
         return True
     ui.md(f'<div class="aq-login"><div class="aq-brand" style="justify-content:center;border:0;margin:0 0 4px;height:auto"><div class="mark">{icon("lock", 20)}</div></div>'
           '<h2>Operator sign-in</h2><p>Administrators review citizen reports and manage alerts.</p></div>')
-    if config.admin_password_is_default():
-        st.warning("The admin password is still the default. Copy `.env.example` to `.env` and change `ADMIN_PASSWORD`.")
+    if not config.admin_credentials_configured():
+        st.error("Admin sign-in is disabled until ADMIN_USERNAME and a non-default ADMIN_PASSWORD are configured.")
+        return False
     locked = ss.get("admin_lock_until", 0) - time.time()
     if locked > 0:
         st.error(f"Too many failed attempts. Try again in {int(locked)} s.")
@@ -204,28 +212,222 @@ def _ops():
                    f"Alerts expire {config.ACTIVE_WINDOW_HOURS:g} h after the newest report.")
 
 
+def _authority_emails():
+    st.subheader("Authority Email Management")
+    st.caption(
+        "Prepare and send verified flood reports "
+        "to the relevant authorities."
+    )
+
+    # Only verified reports can be forwarded.
+    reports = db.fetch_reports(status="Verified")
+
+    if not reports:
+        st.info("No verified flood reports available to forward.")
+        return
+
+    report_map = {r["report_id"]: r for r in reports}
+
+    st.markdown("### 1. Create an email draft")
+
+    with st.form("authority_email_form"):
+        selected_id = st.selectbox(
+            "Select verified flood report",
+            list(report_map.keys()),
+            format_func=lambda rid: (
+                f"Report #{rid} - "
+                f"{report_map[rid].get('landmark') or 'Unknown location'}"
+            )
+        )
+
+        recipient = st.text_input(
+            "Authority email address",
+            placeholder="authority@example.com"
+        )
+
+        subject = st.text_input(
+            "Email subject",
+            value="AquaSight - Verified Flood Report"
+        )
+
+        body = st.text_area(
+            "Email message",
+            value=(
+                "Dear Sir/Madam,\n\n"
+                "A flood report has been verified by the "
+                "AquaSight administrator.\n\n"
+                "Please find the attached complaint report "
+                "containing the location, incident details "
+                "and supporting photograph.\n\n"
+                "Kindly inspect the location and take "
+                "necessary action.\n\n"
+                "Regards,\nAquaSight Team"
+            ),
+            height=220
+        )
+
+        save_draft = st.form_submit_button(
+            "Save Email Draft",
+            type="primary",
+            **ui.stretch("button")
+        )
+
+    if save_draft:
+        try:
+            email_id = db.create_email_draft(
+                selected_id,
+                recipient,
+                subject,
+                body,
+                to_iso(now_utc())
+            )
+
+            st.success(
+                f"Email draft #{email_id} saved successfully."
+            )
+
+        except Exception as exc:
+            st.error(str(exc))
+
+    st.divider()
+
+    # ------------------------------------------------
+    # 2. Previously saved drafts
+    # ------------------------------------------------
+
+    st.markdown("### 2. Review and send saved emails")
+
+    history = db.recent_email_log(20)
+
+    if not history:
+        st.info("No email drafts or sending history available.")
+        return
+
+    st.dataframe(
+        [
+            {
+                "Email ID": e["email_id"],
+                "Report ID": e["report_id"],
+                "Recipient": e["recipient"],
+                "Subject": e["subject"],
+                "Status": e["status"],
+                "Created": e["created_at"]
+            }
+            for e in history
+        ],
+        hide_index=True,
+        use_container_width=True
+    )
+
+    available = [
+        e for e in history
+        if e["status"] in ("Draft", "Failed")
+    ]
+
+    if not available:
+        st.success("There are no pending emails to send.")
+        return
+
+    email_map = {e["email_id"]: e for e in available}
+
+    selected_email = st.selectbox(
+        "Select an email to send",
+        list(email_map.keys()),
+        format_func=lambda eid: (
+            f"Email #{eid} - "
+            f"{email_map[eid]['recipient']} "
+            f"({email_map[eid]['status']})"
+        )
+    )
+
+    confirm = st.checkbox(
+        "I have reviewed the recipient, subject and message."
+    )
+
+    if st.button(
+        "Send Authority Email",
+        type="primary",
+        disabled=not confirm,
+        **ui.stretch("button")
+    ):
+        try:
+            email = db.get_email_draft(selected_email)
+            report = db.get_report(email["report_id"])
+
+            if not report or report["report_status"] != "Verified":
+                raise EmailError(
+                    "Only existing verified reports can be forwarded."
+                )
+
+            # Generate complaint PDF automatically.
+            pdf_path = pdf_service.generate_complaint_pdf(report)
+
+            # Send using the existing Brevo email service.
+            result = send_authority_email(
+                selected_email,
+                attachment_paths=[pdf_path]
+            )
+
+            st.success(result["message"])
+
+            st.info(
+                f"Email #{selected_email} accepted by Brevo."
+            )
+
+        except Exception as exc:
+            st.error(f"Email sending failed: {exc}")
+
+
 # ------------------------------------------------------------------ page
 def render():
     if not _login():
         return
+
     h1, h2 = st.columns([3, 1.6])
+
     with h1:
-        ui.page_header("Admin Panel", "Verify queued citizen reports, audit all submissions and manage AI & Telegram operations.")
+        ui.page_header(
+            "Admin Panel",
+            "Verify queued citizen reports, audit all submissions "
+            "and manage AI & Telegram operations."
+        )
+
     with h2:
-        st.markdown(f'<div style="text-align:right;margin-bottom:6px">{ui.tag("Authenticated session", "teal", "lock")}</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div style="text-align:right;margin-bottom:6px">'
+            f'{ui.tag("Authenticated session", "teal", "lock")}</div>',
+            unsafe_allow_html=True
+        )
+
         if st.button("Lock / Switch Operator", **ui.stretch("button")):
             st.session_state["admin_ok"] = False
             st.session_state.pop("admin_user", None)
             st.rerun()
+
     flash = st.session_state.pop("admin_flash", None)
+
     if flash:
         st.success(flash)
+
+    # Counts must be defined inside render()
     counts = db.count_by_status()
-    # static labels: a label that changes (e.g. a live count) makes Streamlit reset the selected tab after every action
-    t1, t2, t3 = st.tabs(["A. Review queue", "B. All reports", "C. Operations"])
+
+    # Four Admin Panel tabs
+    t1, t2, t3, t4 = st.tabs([
+        "A. Review queue",
+        "B. All reports",
+        "C. Operations",
+        "D. Authority Emails"
+    ])
+
     with t1:
         _queue(counts)
+
     with t2:
         _all_table()
+
     with t3:
         _ops()
+
+    with t4:
+        _authority_emails()

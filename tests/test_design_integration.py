@@ -288,6 +288,8 @@ class TestShell(TempEnv):
             self.assertIn(token, css)
         self.assertEqual(len(re.findall(r"label:nth-of-type\(\d\)\{--ico:url", css)), 5)
         self.assertNotIn("\n", css)
+        self.assertNotIn('[data-testid="stToolbar"]{display:none', css)
+        self.assertIn('[data-testid="stAppDeployButton"]{display:none', css)
 
 
 if __name__ == "__main__":

@@ -11,3 +11,5 @@ joblib
 requests
 python-dotenv
 tzdata
+reportlab
+reportlab>=4.2
