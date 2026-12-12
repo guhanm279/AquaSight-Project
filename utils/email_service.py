@@ -112,6 +112,14 @@ def send_authority_email(email_id, attachment_paths=None):
     if email["status"] not in ("Draft", "Failed"):
         raise EmailError("This email is not available for sending.")
 
+    if email.get("request_type") == "correction":
+        if email.get("request_status") == "Pending Review":
+            raise EmailError("This correction request is waiting for admin review.")
+        if email.get("request_status") != "Approved":
+            raise EmailError("This correction request was not approved for sending.")
+        if email["recipient"].strip() != config.CORRECTION_DEPARTMENT_EMAIL:
+            raise EmailError("The correction request recipient does not match the configured department address.")
+
     # 2. Validate recipient and message.
     recipient = validate_email_address(email["recipient"])
     subject = (email.get("subject") or "").strip()

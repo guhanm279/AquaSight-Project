@@ -90,6 +90,9 @@ def telegram_credentials():
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
 EMAIL_SENDER_NAME = os.getenv("EMAIL_SENDER_NAME", "AquaSight").strip()
 EMAIL_SENDER_ADDRESS = os.getenv("EMAIL_SENDER_ADDRESS", "").strip()
+CORRECTION_DEPARTMENT_EMAIL = os.getenv(
+    "CORRECTION_DEPARTMENT_EMAIL", "kempking579@gmail.com"
+).strip()
 
 BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
 BREVO_API_TIMEOUT = 25

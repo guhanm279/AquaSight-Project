@@ -154,7 +154,10 @@ def generate_complaint_pdf(report):
         ],
         [
             Paragraph("Submitted", body_style),
-            Paragraph(escape(fmt_local(report.get("timestamp"))), body_style),
+            Paragraph(
+                escape(fmt_local(report.get("timestamp"), "%d %b %Y, %H:%M %Z")),
+                body_style,
+            ),
         ],
         [
             Paragraph("Administrative status", body_style),
@@ -205,7 +208,7 @@ def generate_complaint_pdf(report):
 
     _add_table(
     story, location_data, body_style,
-    colors, light, Table, TableStyle, Paragraph
+    colors, light, mm, Table, TableStyle, Paragraph
 )
 
     # ---------------------------------------------------------
@@ -230,7 +233,7 @@ def generate_complaint_pdf(report):
 
     _add_table(
     story, incident_data, body_style,
-    colors, light, Table, TableStyle, Paragraph
+    colors, light, mm, Table, TableStyle, Paragraph
 )
 
     # ---------------------------------------------------------
@@ -256,7 +259,7 @@ def generate_complaint_pdf(report):
 
     _add_table(
     story, ai_data, body_style,
-    colors, light, Table, TableStyle, Paragraph
+    colors, light, mm, Table, TableStyle, Paragraph
 )
 
     # ---------------------------------------------------------
@@ -266,26 +269,12 @@ def generate_complaint_pdf(report):
 
     photo_path = image_utils.resolve(report.get("photo_path"))
 
-    if photo_path.is_file():
-        try:
-            photo = Image(str(photo_path))
-            photo._restrictSize(155 * mm, 100 * mm)
-            story.append(photo)
-            story.append(Spacer(1, 5))
-        except Exception:
-            story.append(
-                Paragraph(
-                    "The original photograph could not be embedded.",
-                    small_style,
-                )
-            )
-    else:
-        story.append(
-            Paragraph(
-                "The original photograph is unavailable.",
-                small_style,
-            )
-        )
+    if not photo_path.is_file():
+        raise FileNotFoundError("The report photo is missing; the email PDF cannot be generated.")
+    photo = Image(str(photo_path))
+    photo._restrictSize(155 * mm, 100 * mm)
+    story.append(photo)
+    story.append(Spacer(1, 5))
 
     # ---------------------------------------------------------
     # Administrative disclaimer
@@ -327,7 +316,7 @@ def generate_complaint_pdf(report):
 
 def _add_table(
     story, rows, body_style,
-    colors, light, Table, TableStyle, Paragraph
+    colors, light, mm, Table, TableStyle, Paragraph
 ):
     """Add a consistently styled two-column details table."""
 
@@ -341,7 +330,7 @@ def _add_table(
 
     table = Table(
         data,
-        colWidths=[48 * 1.0 * 2.8346457 * 5, 110 * 2.8346457 * 5],
+        colWidths=[48 * mm, 110 * mm],
     )
 
     table.setStyle(

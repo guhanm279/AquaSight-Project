@@ -212,12 +212,106 @@ def _ops():
                    f"Alerts expire {config.ACTIVE_WINDOW_HOURS:g} h after the newest report.")
 
 
+def _correction_email_requests():
+    pending = db.correction_email_requests()
+    if not pending:
+        st.info("There are no correction email requests awaiting review.")
+        return
+
+    st.markdown("### Citizen correction requests")
+    st.caption(
+        "Requests are never sent automatically. Verify the linked report, "
+        "review the details, then approve and send or reject the request."
+    )
+    for request in pending:
+        report = db.get_report(request["report_id"])
+        with st.container(key=f"aq_correction_request_{request['email_id']}"):
+            ui.md(
+                f'<div class="aq-correction-head"><div>'
+                f'<span class="aq-id">EMAIL-{request["email_id"]:04d}</span>'
+                f'<h3>Report {ui.esc(rpt_id(report) if report else request["report_id"])}</h3>'
+                f'<p>{ui.esc(request["recipient"])} · Requested {ui.esc(fmt_clock(request["created_at"]))}</p>'
+                f'</div>{ui.status_badge(request["request_status"])}</div>'
+            )
+            if not report:
+                st.error("The linked flood report is missing; this request cannot be sent.")
+            else:
+                location = report.get("landmark") or fmt_coords(
+                    report["latitude"], report["longitude"]
+                )
+                ui.md(
+                    f'<div class="aq-correction-details">'
+                    f'<b>{ui.esc(location)}</b>'
+                    f'<span>{ui.esc(fmt_coords(report["latitude"], report["longitude"]))}'
+                    f' · {ui.esc(fmt_clock(report["timestamp"]))}'
+                    f' · {ui.esc(report["severity"])}'
+                    f' · Report status: {ui.esc(report["report_status"])}</span>'
+                    f'<p>{ui.esc(report.get("description") or "No report description provided.")}</p>'
+                    f'</div>'
+                )
+                if request.get("request_note"):
+                    ui.md(
+                        f'<div class="aq-correction-note"><b>Requested correction</b>'
+                        f'<p>{ui.esc(request["request_note"])}</p></div>'
+                    )
+                photo = image_utils.resolve(report["photo_path"])
+                if photo.is_file():
+                    st.image(str(photo), caption="Citizen-submitted evidence", **ui.stretch("image"))
+                else:
+                    st.error("The report photo is missing. The PDF cannot be sent without it.")
+            reviewed = st.checkbox(
+                "I reviewed this request and the report evidence.",
+                key=f"correction_reviewed_{request['email_id']}",
+                disabled=not report,
+            )
+            approve_col, reject_col = st.columns(2)
+            verified = bool(report and report["report_status"] == "Verified")
+            if approve_col.button(
+                "Approve & send",
+                key=f"approve_correction_{request['email_id']}",
+                type="primary",
+                disabled=not reviewed or not verified,
+                **ui.stretch("button"),
+            ):
+                try:
+                    pdf_path = pdf_service.generate_complaint_pdf(report)
+                    db.update_correction_request_status(
+                        request["email_id"], "Approved"
+                    )
+                    result = send_authority_email(
+                        request["email_id"],
+                        attachment_paths=[pdf_path],
+                    )
+                    st.success(result["message"])
+                    st.rerun()
+                except (EmailError, FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
+                    st.error(f"Correction email was not sent: {exc}")
+            if reject_col.button(
+                "Reject request",
+                key=f"reject_correction_{request['email_id']}",
+                disabled=not reviewed,
+                **ui.stretch("button"),
+            ):
+                try:
+                    db.update_correction_request_status(
+                        request["email_id"], "Rejected"
+                    )
+                    st.success("Correction email request rejected.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+            if report and not verified:
+                st.caption("Approve the linked report in the review queue before sending an email.")
+
+
 def _authority_emails():
     st.subheader("Authority Email Management")
     st.caption(
-        "Prepare and send verified flood reports "
-        "to the relevant authorities."
+        "Review citizen requests and prepare verified flood reports "
+        "for administrator-approved delivery."
     )
+    _correction_email_requests()
+    st.divider()
 
     # Only verified reports can be forwarded.
     reports = db.fetch_reports(status="Verified")
@@ -308,8 +402,10 @@ def _authority_emails():
             {
                 "Email ID": e["email_id"],
                 "Report ID": e["report_id"],
+                "Type": "Correction request" if e.get("request_type") == "correction" else "Admin draft",
                 "Recipient": e["recipient"],
                 "Subject": e["subject"],
+                "Review": e.get("request_status", "Not Required"),
                 "Status": e["status"],
                 "Created": e["created_at"]
             }
@@ -322,6 +418,10 @@ def _authority_emails():
     available = [
         e for e in history
         if e["status"] in ("Draft", "Failed")
+        and (
+            e.get("request_type") != "correction"
+            or e.get("request_status") == "Approved"
+        )
     ]
 
     if not available:

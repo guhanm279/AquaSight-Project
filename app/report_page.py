@@ -35,6 +35,8 @@ def _reset():
     ss["rp_n"] += 1
     ss["rp_result"] = None
     ss["rp_loc_note"] = DEFAULT_NOTE
+    ss["rp_request_correction"] = False
+    ss["rp_correction_note"] = ""
     for k in ("rp_exif_sig", "rp_click_applied", "rp_geo_applied"):
         ss.pop(k, None)
 
@@ -68,6 +70,12 @@ def _result_view(res):
         <div class="conf"><div class="k">AI confidence</div><div class="v">{conf}</div></div></div>
         <div class="aq-metrics" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:16px">{tile_html}</div>
         <ul class="aq-ul">{reasons}</ul></section>''')
+    if res.get("email_request"):
+        st.info(
+            "Your correction email request is waiting for admin review. "
+            "If approved, the report and its PDF will be emailed to "
+            f"{config.CORRECTION_DEPARTMENT_EMAIL}."
+        )
     c1, c2 = st.columns([1, 2])
     with c1:
         try:
@@ -188,6 +196,28 @@ def render():
             rain_override = r2.number_input("Manual override (mm/hr)", min_value=0.0, max_value=300.0, step=0.5,
                                             value=None, placeholder="e.g. 8", key="rp_rain_mm")
             st.caption("Bands used for scoring: light < 2.5 · moderate 2.5–7.5 · heavy > 7.5 mm/hr. Offline? Pick a level or type a value.")
+
+        with st.container(key="aq_card_correction"):
+            ui.step_head(4, "Optional department correction request")
+            request_correction = st.checkbox(
+                "Request mail to respective department for correction",
+                key="rp_request_correction",
+            )
+            st.caption(
+                "An administrator reviews this request before anything is sent. "
+                f"If approved, your report, photo, location and description are emailed to "
+                f"{config.CORRECTION_DEPARTMENT_EMAIL}."
+            )
+            correction_note = ""
+            if request_correction:
+                correction_note = st.text_area(
+                    "What should the department review or correct? (optional)",
+                    key="rp_correction_note",
+                    max_chars=config.MAX_DESCRIPTION_CHARS,
+                    height=90,
+                    placeholder="Briefly explain what needs attention…",
+                )
+
         f1, f2 = st.columns([3, 1.3])
         with f1:
             ui.md(f'<div style="display:flex;align-items:center;gap:8px;color:#94A3B8;font-size:13px;padding-top:10px">{icon("lock", 16, color="#14B8A6")}'
@@ -202,7 +232,9 @@ def render():
                 res = submit_report(
                     photo_bytes=data, latitude=ss["rp_lat"], longitude=ss["rp_lon"], severity=severity,
                     description=ss.get("rp_desc", ""), landmark=ss.get("rp_landmark", ""), rainfall_choice=rain_choice,
-                    rainfall_override_mm=rain_override)
+                    rainfall_override_mm=rain_override,
+                    request_correction=request_correction,
+                    correction_note=correction_note)
                 st.write("Updating the map and hotspots…")
                 status.update(label="Done", state="complete", expanded=False)
             ss["rp_result"] = res

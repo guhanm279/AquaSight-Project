@@ -62,6 +62,7 @@ The UI implements the Stitch design export (`docs/design/aquasight_design_system
 (`#071827 → #0B2538 → #102F43`), teal/cyan accents, Manrope / Inter / JetBrains Mono type, 1 px structural borders, a fixed
 256 px sidebar with a top status bar, and risk colours (red / amber / green) used **only** for severity, hazard scores and alerts.
 Tokens live in `app/theme.css`, components in `app/ui.py`, icons in `app/icons.py`. Pages are bookmarkable (`?page=map`, `alerts`, …).
+The interface includes restrained rain/water motion and honors the device's reduced-motion preference.
 
 Design decisions worth knowing:
 * Controls that would do nothing are not drawn (e.g. the mock-up's search box and sample-photo button).
@@ -103,10 +104,16 @@ With *none*, reports are not faked — they are held as "Needs Review" for an ad
 ## Pages
 
 * **Overview** – live risk banner, 5 KPIs, ranked hotspots, hourly chart, latest verified reports, system status & thresholds
-* **Report Flood** – 3 step cards: photo (EXIF GPS auto-fill) · map/GPS location · severity cards, rainfall level or manual mm/hr, instant result card
+* **Report Flood** – photo (EXIF GPS auto-fill) · map/GPS location · severity and rainfall · optional administrator-reviewed department correction request
 * **Live Flood Map** – dark GIS base map, numbered hotspot clusters, photo popups, hotspot circles, heatmap, time filter, needs-review layer; “Locate on map” from any alert
 * **Alerts & Warnings** – 2-column alert cards with score bar, trigger reason, recommended action, evidence photos
-* **Admin Panel** (password) – A. review queue (approve / reject / merge duplicate / set rainfall / delete) · B. filterable table + CSV · C. model metrics, Telegram test, demo & hotspot controls
+* **Admin Panel** (password) – A. review queue (approve / reject / merge duplicate / set rainfall / delete) · B. filterable table + CSV · C. model metrics, Telegram test, demo & hotspot controls · D. correction email review and authority email history
+
+The sidebar links to the AquaSight Telegram channel for city updates. Citizens can optionally request that a correction
+email be sent with their flood report. The request is stored for administrator review and is never sent on submission;
+the report must be verified, and an authenticated administrator must approve and explicitly send it. The PDF includes
+the report photo, coordinates/landmark, local submission time and description. The recipient defaults to
+`kempking579@gmail.com` and can be changed with `CORRECTION_DEPARTMENT_EMAIL`.
 
 Public visitors can browse and submit reports without an account. The admin panel shows only sign-in until the configured
 administrator credentials are verified; administrative review, email and operations controls are not rendered to public sessions.
@@ -119,12 +126,12 @@ Never commit `.env` (it is in `.gitignore`).
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v
+python -X utf8 -m unittest discover -s tests -v
 ```
-54 tests cover hazard maths, hotspot grouping, both alert rules, status decisions, rainfall parsing, EXIF/privacy, duplicate photos,
-Telegram de-duplication (and token-leak protection), v1→v2 database migration, an end-to-end submit flow, lite-model train→predict
-label orientation, and a stubbed smoke test that renders every page, checks every generated HTML fragment is balanced, and
-confirms user-typed text is escaped. These tests use a fake Streamlit, so they cannot judge appearance — open the app for that.
+The suite covers hazard maths, hotspot grouping, alert rules, status decisions, rainfall parsing, EXIF/privacy, duplicate photos,
+Telegram de-duplication (and token-leak protection), database migrations, report submission, admin-reviewed correction email
+requests, PDF/photo attachments, lite-model train→predict label orientation, and stubbed page-rendering and HTML-escaping checks.
+These tests use a fake Streamlit, so they cannot judge appearance — open the app for that.
 
 ## What changed from v1 (bugs fixed)
 

@@ -105,6 +105,18 @@ def brand_html():
              '<div class="t">Flood Intelligence</div></div></div>')
 
 
+def telegram_updates_link():
+    return H(
+        f'<a class="aq-telegram-link" href="https://t.me/AquaSightFloodAlertBot" '
+        'target="_blank" rel="noopener noreferrer" '
+        'aria-label="Receive city flood updates on Telegram (opens in a new tab)">'
+        f'<span class="aq-telegram-mark">{icon("telegram", 18)}</span>'
+        '<span class="aq-telegram-copy"><b>City flood updates</b>'
+        '<small>Receive alerts on Telegram</small></span>'
+        f'<span class="aq-telegram-open">{icon("external-link", 14)}</span></a>'
+    )
+
+
 def topbar(alert_count):
     md(f'''<div class="aq-topbar"><div class="aq-chip-area">{icon("radar", 16, color="#22D3EE")}
         <span>Pilot area: {esc(config.PILOT_NAME)}</span></div>

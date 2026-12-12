@@ -3,6 +3,7 @@
 import sqlite3
 
 import config
+from utils.time_utils import now_utc, to_iso
 
 DB_PATH = config.DB_PATH  # tests may monkeypatch this
 
@@ -30,6 +31,12 @@ REPORT_COLUMNS = {
 }
 STATUSES = {"Verified", "Needs Review", "Rejected", "Duplicate"}
 EMAIL_STATUSES = {"Draft", "Sent", "Failed"}
+CORRECTION_REQUEST_STATUSES = {"Pending Review", "Approved", "Rejected"}
+EMAIL_COLUMNS = {
+    "request_type": "TEXT NOT NULL DEFAULT 'manual'",
+    "request_status": "TEXT NOT NULL DEFAULT 'Not Required'",
+    "request_note": "TEXT",
+}
 _READY = set()  # database files already initialised in this process
 
 
@@ -101,9 +108,23 @@ def initialize_database(force=False):
                 error_message TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                sent_at TEXT
+                sent_at TEXT,
+                request_type TEXT NOT NULL DEFAULT 'manual',
+                request_status TEXT NOT NULL DEFAULT 'Not Required',
+                request_note TEXT
             )"""
         )
+
+        existing_email_columns = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(authority_email_log)"
+            )
+        }
+        for name, ddl in EMAIL_COLUMNS.items():
+            if name not in existing_email_columns:
+                conn.execute(
+                    f"ALTER TABLE authority_email_log ADD COLUMN {name} {ddl}"
+                )
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_reports_status "
@@ -120,6 +141,10 @@ def initialize_database(force=False):
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_email_status "
             "ON authority_email_log(status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_email_request_status "
+            "ON authority_email_log(request_type, request_status)"
         )
 
         conn.commit()
@@ -158,9 +183,26 @@ INSERT_FIELDS = [
 ]
 
 
-def insert_report(report):
+def insert_report(report, correction_request=None):
     initialize_database()
     values = [report.get(f) for f in INSERT_FIELDS]
+    request_values = None
+    if correction_request:
+        recipient = (correction_request.get("recipient") or "").strip()
+        subject = (correction_request.get("subject") or "").strip()
+        body = (correction_request.get("body") or "").strip()
+        created_at = correction_request.get("created_at")
+        if not recipient or not subject or not body or not created_at:
+            raise ValueError("Correction email request details are incomplete.")
+        if recipient != config.CORRECTION_DEPARTMENT_EMAIL:
+            raise ValueError("Correction email requests must use the configured department address.")
+        request_values = (
+            recipient,
+            subject,
+            body,
+            correction_request.get("request_note") or "",
+            created_at,
+        )
     conn = get_connection()
     try:
         cur = conn.execute(
@@ -168,8 +210,26 @@ def insert_report(report):
             f"VALUES ({','.join('?' * len(INSERT_FIELDS))})",
             values,
         )
+        report_id = cur.lastrowid
+        if request_values:
+            conn.execute(
+                """INSERT INTO authority_email_log
+                   (report_id, recipient, subject, body, status, created_at,
+                    updated_at, request_type, request_status, request_note)
+                   VALUES (?, ?, ?, ?, 'Draft', ?, ?, 'correction',
+                           'Pending Review', ?)""",
+                (
+                    report_id,
+                    request_values[0],
+                    request_values[1],
+                    request_values[2],
+                    request_values[4],
+                    request_values[4],
+                    request_values[3],
+                ),
+            )
         conn.commit()
-        return cur.lastrowid
+        return report_id
     finally:
         conn.close()
 
@@ -351,6 +411,33 @@ def create_email_draft(report_id, recipient, subject, body, created_at):
         ),
     )
     return cur.lastrowid
+
+
+def correction_email_requests(status="Pending Review"):
+    """Fetch correction email requests for the admin review queue."""
+    if status not in CORRECTION_REQUEST_STATUSES:
+        raise ValueError("Invalid correction request status.")
+    return _rows(
+        """SELECT * FROM authority_email_log
+           WHERE request_type='correction' AND request_status=?
+           ORDER BY email_id""",
+        (status,),
+    )
+
+
+def update_correction_request_status(email_id, status):
+    """Approve or reject a correction request; sending remains a separate action."""
+    if status not in {"Approved", "Rejected"}:
+        raise ValueError("Correction requests can only be approved or rejected.")
+    cur = _exec(
+        """UPDATE authority_email_log
+           SET request_status=?, updated_at=?
+           WHERE email_id=? AND request_type='correction'
+             AND request_status='Pending Review'""",
+        (status, to_iso(now_utc()), email_id),
+    )
+    if cur.rowcount == 0:
+        raise ValueError("Correction request not found or already reviewed.")
 
 
 def get_email_draft(email_id):

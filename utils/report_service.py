@@ -3,13 +3,23 @@ from datetime import timedelta
 
 import config
 from ai_model.classifier import predict
-from database.create_database import fetch_reports, get_report, insert_report
+from database.create_database import (
+    email_log_for_report,
+    fetch_reports,
+    get_report,
+    insert_report,
+)
 from utils import image_utils
 from utils.alert_utils import dispatch_notifications, get_active_alerts
 from utils.exif_utils import extract_taken_at
 from utils.hotspot_utils import hotspot_for_report, refresh_hotspots_and_scores
-from utils.location_utils import distance_from_pilot_km, outside_pilot_area, valid_coordinates
-from utils.time_utils import now_utc, parse_ts, to_iso
+from utils.location_utils import (
+    distance_from_pilot_km,
+    fmt_coords,
+    outside_pilot_area,
+    valid_coordinates,
+)
+from utils.time_utils import fmt_local, now_utc, parse_ts, to_iso
 from utils.verification import decide_status
 from utils.weather_utils import get_rainfall, manual_rainfall
 
@@ -21,7 +31,8 @@ class ReportError(ValueError):
 
 
 def submit_report(photo_bytes, latitude, longitude, severity, description="", landmark="",
-                  rainfall_choice=AUTO_RAIN, now=None, is_demo=False, rainfall_override_mm=None):
+                  rainfall_choice=AUTO_RAIN, now=None, is_demo=False, rainfall_override_mm=None,
+                  request_correction=False, correction_note=""):
     now = now or now_utc()
     if not photo_bytes:
         raise ReportError("Please upload a photo of the flooding — it is required.")
@@ -31,6 +42,7 @@ def submit_report(photo_bytes, latitude, longitude, severity, description="", la
         raise ReportError("Please choose a severity: Low, Medium or High.")
     description = (description or "").strip()[: config.MAX_DESCRIPTION_CHARS]
     landmark = (landmark or "").strip()[: config.MAX_LANDMARK_CHARS]
+    correction_note = (correction_note or "").strip()[: config.MAX_DESCRIPTION_CHARS]
     latitude, longitude = float(latitude), float(longitude)
     if rainfall_override_mm is not None:
         try:
@@ -74,13 +86,40 @@ def submit_report(photo_bytes, latitude, longitude, severity, description="", la
         w = get_rainfall(latitude, longitude)
         rain_mm, rain_src = w["rainfall_mm"], w["source"]
 
-    report_id = insert_report({
+    report_data = {
         "photo_path": rel_path, "photo_hash": photo_hash, "latitude": latitude, "longitude": longitude,
         "severity": severity, "description": description, "landmark": landmark, "timestamp": to_iso(now),
         "ai_prediction": pred.label, "ai_confidence": round(pred.confidence, 4), "ai_backend": pred.backend,
         "report_status": status, "review_note": " ".join(reasons), "rainfall_mm": rain_mm,
         "rainfall_source": rain_src, "is_demo": int(is_demo),
-    })
+    }
+    correction_request = None
+    if request_correction:
+        location = landmark or fmt_coords(latitude, longitude)
+        correction_request = {
+            "recipient": config.CORRECTION_DEPARTMENT_EMAIL,
+            "subject": "AquaSight correction review request",
+            "body": (
+                "A citizen requested a correction review for this flood report.\n\n"
+                f"Location: {location}\n"
+                f"Coordinates: {fmt_coords(latitude, longitude)}\n"
+                f"Submitted: {fmt_local(to_iso(now), '%d %b %Y, %H:%M %Z')}\n"
+                f"Severity: {severity}\n"
+                f"Description: {description or 'No description provided.'}\n\n"
+                f"Correction request: {correction_note or 'Please review the attached report and correct the relevant record if appropriate.'}\n\n"
+                "The attached PDF contains the submitted photograph and full report details."
+            ),
+            "request_note": correction_note,
+            "created_at": to_iso(now),
+        }
+    report_id = insert_report(report_data, correction_request=correction_request)
+    email_record = next(
+        (
+            entry for entry in email_log_for_report(report_id)
+            if entry["request_type"] == "correction"
+        ),
+        None,
+    )
     hotspots = refresh_hotspots_and_scores(now=now)
     alerts = get_active_alerts(hotspots)
     notices = dispatch_notifications(alerts)
@@ -92,4 +131,8 @@ def submit_report(photo_bytes, latitude, longitude, severity, description="", la
         "hotspot": hotspot_for_report(hotspots, report_id),
         "alerts": alerts,
         "notifications": notices,
+        "email_request": (
+            {"email_id": email_record["email_id"], "status": email_record["request_status"]}
+            if email_record else None
+        ),
     }

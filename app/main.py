@@ -59,6 +59,7 @@ def main():
         ui.md(f'<div class="aq-user"><div class="av">{icon("shield-check" if who else "eye", 16)}</div><div>'
               f'<div class="a">{ui.esc(who) if who else "Public view"}</div>'
               f'<div class="b">{"Administrator" if who else "Sign in from Admin Panel"}</div></div></div>')
+        ui.md(ui.telegram_updates_link())
 
     slug = SLUG[ss["nav"]]
     if st.query_params.get("page") != slug:

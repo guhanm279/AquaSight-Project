@@ -291,6 +291,13 @@ class TestShell(TempEnv):
         self.assertNotIn('[data-testid="stToolbar"]{display:none', css)
         self.assertIn('[data-testid="stAppDeployButton"]{display:none', css)
 
+    def test_telegram_updates_link_uses_public_channel(self):
+        ui = import_app("ui")
+        link = ui.telegram_updates_link()
+        self.assertIn('href="https://t.me/AquaSightFloodAlertBot"', link)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', link)
+        self.assertIn("Receive city flood updates", link)
+
 
 if __name__ == "__main__":
     unittest.main()
